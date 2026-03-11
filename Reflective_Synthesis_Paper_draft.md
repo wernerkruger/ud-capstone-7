@@ -27,9 +27,9 @@ Integrating these domains produces a system that is more than a single model or 
 
 The integrated artifact is a Python‑based trading decision support system built around the following core components:  
 
-1. **Data layer (PostgreSQL + SQLAlchemy)**: Historical daily stock data is stored in a local PostgreSQL database in a `stocks` table. This table is populated by an external data ingestion script that uses a REST client to fetch grouped daily aggregates from a market data provider and writes them to Postgres. The integrative artifact connects to this database using SQLAlchemy, with connection credentials loaded from environment variables rather than hard‑coded in the codebase.  
+1. **Data layer (PostgreSQL + SQLAlchemy)**: Historical daily stock data is stored in a local PostgreSQL database in a `stocks` table. This table is populated by an external data ingestion script that uses a REST client to fetch grouped daily aggregates from a market data provider (Polygon.io, n.d.) and writes them to Postgres. The integrative artifact connects to this database using SQLAlchemy, with connection credentials loaded from environment variables rather than hard‑coded in the codebase.  
 2. **Feature engineering and target creation**: A supervised learning dataset is constructed from the historical time series. For each stock and each trading day, the system computes a future return over a five‑business‑day horizon and labels the example as **positive** if the return is at least +4%. It then computes a set of price‑ and volume‑based features capturing recent dynamics.  
-3. **Predictive model**: A **RandomForestClassifier** from scikit‑learn is trained to predict the probability that the 4% threshold will be exceeded within the horizon. The model is chosen for its robustness, ability to capture non‑linear interactions, and relatively low sensitivity to feature scaling and collinearity.  
+3. **Predictive model**: A **RandomForestClassifier** (Breiman, 2001) from scikit‑learn (Pedregosa et al., 2011) is trained to predict the probability that the 4% threshold will be exceeded within the horizon. The model is chosen for its robustness, ability to capture non‑linear interactions, and relatively low sensitivity to feature scaling and collinearity.  
 4. **Trading agent abstraction**: A `TradingAgent` class encapsulates the logic required to (a) retrieve the latest data for a given symbol, (b) compute features consistent with the training pipeline, (c) call the trained model to obtain a probability, and (d) convert that probability into a binary “trade” or “do not trade” recommendation using a configurable threshold.  
 5. **Decision output and explanation**: For each decision request, the agent returns a structured `TradingDecision` object containing the symbol, the as‑of date, the predicted probability, the threshold, the binary recommendation, and a human‑readable rationale string that explains how the probability compares to the threshold.  
 
@@ -50,7 +50,7 @@ The training function `train_trading_model` takes the engineered feature matrix 
 
 - **Interpretability at the level of outputs**: While Random Forests are not as interpretable as linear models, they still allow for feature importance analysis and produce calibrated probabilities that can be thresholded.  
 - **Robustness**: Tree ensembles handle non‑linearities, interactions, and mixed‑scale features without extensive preprocessing.  
-- **Practicality**: scikit‑learn’s implementation is mature, easy to use, and sufficient for a proof‑of‑concept industry system.  
+- **Practicality**: scikit‑learn’s implementation is mature, easy to use, and sufficient for a proof‑of‑concept industry system (Pedregosa et al., 2011).  
 
 The evaluation computes a **ROC‑AUC** score and a detailed **classification report** (precision, recall, f1‑score by class). These metrics are used not only to assess model performance but also to inform decision thresholds. For example, a threshold of 0.6 for the “gain >= 4%” class may be selected to reduce false positives at the cost of missing some opportunities, depending on the risk tolerance of the intended users.  
 
@@ -75,7 +75,7 @@ Deploying AI systems in financial markets raises significant ethical, regulatory
 - **Transparency and explainability**: The system already takes a step toward explainability by returning a rationale string that contextualizes the model’s probability relative to the decision threshold. In a more advanced iteration, feature importance or local explanation methods (such as permutation importance or SHAP values) could be integrated to provide insight into which aspects of recent price behavior influenced a particular recommendation. Transparent documentation of data sources, preprocessing, and model limitations is also essential.  
 - **Regulatory compliance and governance**: Real‑world deployment would need to consider securities regulations, suitability requirements, and potential registration as an investment adviser depending on jurisdiction and usage. From a governance perspective, organizations using such a system should maintain model documentation, version control, monitoring for drift, and policies on who can access or act on model outputs.  
 
-These considerations align with responsible AI frameworks that emphasize **beneficence, non‑maleficence, autonomy, and accountability**. The system is deliberately constrained to support human decision‑makers, with explicit recognition of uncertainty and risk.  
+These considerations align with responsible AI frameworks that emphasize **beneficence, non‑maleficence, autonomy, and accountability** (Floridi & Cowls, 2019). The system is deliberately constrained to support human decision‑makers, with explicit recognition of uncertainty and risk.  
 
 ### Evaluation and Reflection
 
