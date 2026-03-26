@@ -3,3 +3,4 @@ project.txt
 __pycache__/
 .ipynb_checkpoints/
 *.pyc
+models/

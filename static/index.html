@@ -1,0 +1,380 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Trading Decision Support</title>
+  <style>
+    :root {
+      --bg: #0f1419;
+      --surface: #1a2332;
+      --border: #2d3a4d;
+      --text: #e6edf3;
+      --muted: #8b949e;
+      --accent: #58a6ff;
+      --success: #3fb950;
+      --warning: #d29922;
+    }
+    * { box-sizing: border-box; }
+    html, body { height: 100%; margin: 0; padding: 0; }
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Oxygen, Ubuntu, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      line-height: 1.5;
+      display: flex;
+      flex-direction: row;
+    }
+    .sidebar {
+      width: 240px;
+      flex-shrink: 0;
+      background: var(--surface);
+      border-right: 1px solid var(--border);
+      padding: 1rem 0.75rem;
+      overflow-y: auto;
+    }
+    .sidebar h1 { font-size: 1rem; margin: 0 0 1rem 0; padding: 0 0.5rem; color: var(--muted); }
+    .sidebar-section {
+      padding: 0.6rem 0.5rem;
+      border-bottom: 1px solid var(--border);
+    }
+    .sidebar-section:last-child { border-bottom: none; }
+    .sidebar-section h2 { font-size: 0.8rem; color: var(--muted); margin: 0 0 0.4rem 0; font-weight: 600; }
+    .sidebar-section .message { font-size: 0.7rem; color: var(--muted); margin: 0.25rem 0 0 0; }
+    .sidebar-section .row { display: flex; flex-wrap: wrap; gap: 0.4rem; align-items: center; }
+    .sidebar-section .row .value { font-weight: 600; color: var(--accent); font-size: 0.85rem; }
+    .sidebar-section button { padding: 0.35rem 0.6rem; font-size: 0.8rem; }
+    .sidebar-section input[type="number"] { width: 3rem; padding: 0.3rem; font-size: 0.8rem; }
+    .sidebar-section input[type="date"] { font-size: 0.8rem; padding: 0.3rem; }
+    .sidebar-section label { font-size: 0.8rem; color: var(--muted); }
+    .main {
+      flex: 1;
+      min-width: 0;
+      display: flex;
+      flex-direction: column;
+      padding: 1rem 1.25rem;
+      overflow: hidden;
+    }
+    .main-header { flex-shrink: 0; margin-bottom: 0.75rem; }
+    .main-header h2 { font-size: 1.1rem; color: var(--muted); margin: 0 0 0.25rem 0; }
+    .main-header .message { font-size: 0.85rem; color: var(--muted); margin: 0; }
+    .chart-controls { flex-shrink: 0; display: flex; align-items: center; gap: 0.5rem; margin-bottom: 0.5rem; }
+    .chart-controls input[type="text"] {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      color: var(--text);
+      padding: 0.4rem 0.6rem;
+      border-radius: 6px;
+      font-size: 0.9rem;
+      width: 10rem;
+    }
+    button {
+      background: var(--accent);
+      color: #fff;
+      border: none;
+      padding: 0.5rem 1rem;
+      border-radius: 6px;
+      cursor: pointer;
+      font-size: 0.9rem;
+    }
+    button:hover { filter: brightness(1.1); }
+    button:disabled { opacity: 0.5; cursor: not-allowed; }
+    input[type="number"], input[type="date"] {
+      background: var(--bg);
+      border: 1px solid var(--border);
+      color: var(--text);
+      border-radius: 6px;
+    }
+    .message { margin-top: 0.25rem; font-size: 0.85rem; }
+    .error { color: #f85149; }
+    .success { color: var(--success); }
+    #top-table-wrap {
+      flex-shrink: 0;
+      overflow: auto;
+      max-height: 220px;
+      margin-bottom: 0.75rem;
+    }
+    #top-table-wrap table { width: 100%; border-collapse: collapse; font-size: 0.85rem; }
+    #top-table-wrap th, #top-table-wrap td { padding: 0.4rem 0.6rem; text-align: left; border-bottom: 1px solid var(--border); }
+    #top-table-wrap th { color: var(--muted); font-weight: 600; }
+    .badge { display: inline-block; padding: 0.15rem 0.4rem; border-radius: 4px; font-size: 0.75rem; }
+    .badge.yes { background: rgba(63, 185, 80, 0.2); color: var(--success); }
+    .badge.no { background: rgba(139, 148, 158, 0.2); color: var(--muted); }
+    .chart-container {
+      flex: 1;
+      min-height: 0;
+      display: flex;
+      flex-direction: column;
+    }
+    #chart-candlestick { flex: 1; min-height: 400px; width: 100%; }
+    #chart-msg { flex-shrink: 0; font-size: 0.85rem; margin-top: 0.25rem; }
+  </style>
+</head>
+<body>
+  <aside class="sidebar">
+    <h1>Trading Decision Support</h1>
+
+    <div class="sidebar-section">
+      <h2>1. Latest data date</h2>
+      <div class="row">
+        <span id="max-date" class="value">—</span>
+        <button type="button" id="btn-refresh-max">Refresh</button>
+      </div>
+      <p id="max-date-msg" class="message"></p>
+    </div>
+
+    <div class="sidebar-section">
+      <h2>2. Import market data</h2>
+      <button type="button" id="btn-import">Import latest data</button>
+      <p id="import-msg" class="message"></p>
+    </div>
+
+    <div class="sidebar-section">
+      <h2>3. Build model</h2>
+      <div class="row">
+        <label for="train-as-of">Train as of</label>
+        <input type="date" id="train-as-of" title="Leave empty to use all data up to latest" />
+      </div>
+      <div class="row" style="margin-top: 0.3rem;">
+        <button type="button" id="btn-build">Build model</button>
+      </div>
+      <p id="build-msg" class="message"></p>
+      <p id="model-info" class="message" style="font-size: 0.7rem;"></p>
+    </div>
+
+    <div class="sidebar-section">
+      <h2>4. Top stocks</h2>
+      <div class="row">
+        <label for="as-of">As of</label>
+        <input type="date" id="as-of" />
+      </div>
+      <div class="row" style="margin-top: 0.3rem;">
+        <label for="top-n">Top</label>
+        <input type="number" id="top-n" value="20" min="1" max="200" />
+        <button type="button" id="btn-top">Get</button>
+      </div>
+      <p id="top-msg" class="message"></p>
+    </div>
+  </aside>
+
+  <main class="main">
+    <div id="top-table-wrap"></div>
+    <div class="main-header">
+      <h2>5. Stock price chart</h2>
+      <p class="message">Search a ticker and view OHLC candlestick. Drag to zoom; use toolbar to pan/reset.</p>
+    </div>
+    <div class="chart-controls">
+      <input type="text" id="ticker-search" list="ticker-datalist" placeholder="Ticker..." autocomplete="off" />
+      <datalist id="ticker-datalist"></datalist>
+      <button type="button" id="btn-load-chart">Show chart</button>
+    </div>
+    <p id="chart-msg" class="message"></p>
+    <div class="chart-container">
+      <div id="chart-candlestick"></div>
+    </div>
+  </main>
+
+  <script src="https://cdn.jsdelivr.net/npm/apexcharts"></script>
+  <script>
+    const API = '';
+
+    function setToday() {
+      const el = document.getElementById('as-of');
+      if (!el.value) el.value = new Date().toISOString().slice(0, 10);
+    }
+    setToday();
+
+    async function refreshMaxDate() {
+      const val = document.getElementById('max-date');
+      const msg = document.getElementById('max-date-msg');
+      msg.textContent = '';
+      msg.classList.remove('error', 'success');
+      try {
+        const r = await fetch(API + '/api/max-date');
+        const d = await r.json();
+        if (!r.ok) throw new Error(d.error || 'Failed');
+        val.textContent = d.max_date ?? 'No data';
+        if (d.message) msg.textContent = d.message;
+      } catch (e) {
+        val.textContent = '—';
+        msg.textContent = e.message || 'Error loading max date';
+        msg.classList.add('error');
+      }
+    }
+
+    document.getElementById('btn-refresh-max').addEventListener('click', refreshMaxDate);
+    refreshMaxDate();
+
+    document.getElementById('btn-import').addEventListener('click', async () => {
+      const btn = document.getElementById('btn-import');
+      const msg = document.getElementById('import-msg');
+      msg.textContent = 'Importing…';
+      msg.classList.remove('error', 'success');
+      btn.disabled = true;
+      try {
+        const r = await fetch(API + '/api/import-data', { method: 'POST' });
+        const d = await r.json();
+        if (!r.ok) throw new Error(d.error || 'Import failed');
+        msg.textContent = d.message || `Wrote ${d.dates_written} date(s).`;
+        msg.classList.add('success');
+        refreshMaxDate();
+      } catch (e) {
+        msg.textContent = e.message || 'Error';
+        msg.classList.add('error');
+      }
+      btn.disabled = false;
+    });
+
+    async function refreshModelInfo() {
+      try {
+        const r = await fetch(API + '/api/model-info');
+        const d = await r.json();
+        const el = document.getElementById('model-info');
+        if (d.loaded && d.trained_date) el.textContent = 'Model trained: ' + d.trained_date;
+        else if (d.loaded) el.textContent = 'Model loaded (no date). Rebuild to enable date checks.';
+        else el.textContent = '';
+      } catch (_) { document.getElementById('model-info').textContent = ''; }
+    }
+    refreshModelInfo();
+
+    document.getElementById('btn-build').addEventListener('click', async () => {
+      const btn = document.getElementById('btn-build');
+      const msg = document.getElementById('build-msg');
+      msg.textContent = 'Training…';
+      msg.classList.remove('error', 'success');
+      btn.disabled = true;
+      const trainAsOf = document.getElementById('train-as-of').value || null;
+      try {
+        const r = await fetch(API + '/api/build-model', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(trainAsOf ? { train_as_of: trainAsOf } : {}),
+        });
+        const d = await r.json();
+        if (!r.ok) throw new Error(d.error || 'Build failed');
+        msg.textContent = 'Trained ' + (d.trained_date || '') + '. ROC-AUC: ' + d.roc_auc;
+        msg.classList.add('success');
+        refreshModelInfo();
+      } catch (e) {
+        msg.textContent = e.message || 'Error';
+        msg.classList.add('error');
+      }
+      btn.disabled = false;
+    });
+
+    document.getElementById('btn-top').addEventListener('click', async () => {
+      const asOf = document.getElementById('as-of').value;
+      const n = document.getElementById('top-n').value || 20;
+      const msg = document.getElementById('top-msg');
+      const wrap = document.getElementById('top-table-wrap');
+      msg.textContent = 'Loading…';
+      msg.classList.remove('error', 'success');
+      wrap.innerHTML = '';
+      try {
+        const r = await fetch(API + `/api/top-stocks?as_of=${encodeURIComponent(asOf)}&n=${encodeURIComponent(n)}`);
+        const d = await r.json();
+        if (!r.ok) {
+          msg.textContent = d.error || 'Failed';
+          msg.classList.add('error');
+          return;
+        }
+        msg.textContent = `As of ${d.as_of}, top ${d.stocks.length}.`;
+        msg.classList.add('success');
+        if (d.stocks.length === 0) {
+          wrap.innerHTML = '<p class="message">No predictions returned.</p>';
+          return;
+        }
+        let table = '<table><thead><tr><th>#</th><th>Symbol</th><th>As of</th><th>P(≥4%)</th><th>Trade?</th></tr></thead><tbody>';
+        d.stocks.forEach((row, i) => {
+          table += `<tr>
+            <td>${i + 1}</td>
+            <td>${row.symbol}</td>
+            <td>${row.as_of_date}</td>
+            <td>${row.probability.toFixed(4)}</td>
+            <td><span class="badge ${row.should_trade ? 'yes' : 'no'}">${row.should_trade ? 'Yes' : 'No'}</span></td>
+          </tr>`;
+        });
+        table += '</tbody></table>';
+        wrap.innerHTML = table;
+      } catch (e) {
+        msg.textContent = e.message || 'Error';
+        msg.classList.add('error');
+      }
+    });
+
+    let allTickers = [];
+    async function loadTickers() {
+      try {
+        const r = await fetch(API + '/api/tickers');
+        const d = await r.json();
+        if (!r.ok) throw new Error(d.error || 'Failed');
+        allTickers = d.tickers || [];
+        const dl = document.getElementById('ticker-datalist');
+        dl.innerHTML = allTickers.map(t => '<option value="' + t + '">').join('');
+      } catch (e) {
+        console.warn('Could not load tickers', e);
+      }
+    }
+    loadTickers();
+
+    let chartInstance = null;
+    document.getElementById('btn-load-chart').addEventListener('click', async () => {
+      const ticker = document.getElementById('ticker-search').value.trim().toUpperCase();
+      const msg = document.getElementById('chart-msg');
+      msg.textContent = '';
+      msg.classList.remove('error', 'success');
+      if (!ticker) {
+        msg.textContent = 'Enter a ticker symbol.';
+        msg.classList.add('error');
+        return;
+      }
+      try {
+        const r = await fetch(API + '/api/prices?ticker=' + encodeURIComponent(ticker));
+        const d = await r.json();
+        if (!r.ok) throw new Error(d.error || 'Failed');
+        const prices = d.prices || [];
+        if (prices.length === 0) {
+          msg.textContent = 'No price data for ' + ticker + '.';
+          msg.classList.add('error');
+          if (chartInstance) {
+            chartInstance.destroy();
+            chartInstance = null;
+          }
+          return;
+        }
+        msg.textContent = ticker + ': ' + prices.length + ' days. Drag to zoom; toolbar to reset.';
+        msg.classList.add('success');
+
+        const seriesData = prices.map(p => ({
+          x: p.date,
+          y: [p.open, p.high, p.low, p.close]
+        }));
+
+        if (chartInstance) chartInstance.destroy();
+        var chartEl = document.querySelector('#chart-candlestick');
+        var chartHeight = Math.max(400, chartEl.parentElement.clientHeight - 20);
+        chartInstance = new ApexCharts(chartEl, {
+          series: [{ name: ticker, data: seriesData }],
+          chart: {
+            type: 'candlestick',
+            height: chartHeight,
+            toolbar: {
+              show: true,
+              tools: { zoom: true, zoomin: true, zoomout: true, pan: true, reset: true }
+            },
+            zoom: { enabled: true, type: 'xy' }
+          },
+          xaxis: { type: 'category', labels: { rotate: -45 } },
+          yaxis: { title: { text: 'Price' }, tooltip: { enabled: true } },
+          tooltip: { enabled: true },
+          theme: { mode: 'dark', palette: 'palette1' }
+        });
+        chartInstance.render();
+      } catch (e) {
+        msg.textContent = e.message || 'Error';
+        msg.classList.add('error');
+      }
+    });
+  </script>
+</body>
+</html>

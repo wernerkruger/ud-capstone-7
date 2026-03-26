@@ -2,8 +2,10 @@ import os
 import random
 import time
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Optional, Tuple
 
+import joblib
 import numpy as np
 import pandas as pd
 from dotenv import load_dotenv
@@ -131,10 +133,18 @@ def fetch_historical_stock_data(
     return written
 
 
+def get_max_date(engine: Engine) -> Optional[pd.Timestamp]:
+    """Return the latest timestamp (date) present in the stocks table, or None if empty."""
+    result = engine.connect().execute(text("SELECT MAX(timestamp) FROM stocks")).fetchone()
+    val = result[0] if result else None
+    return pd.to_datetime(val) if val is not None else None
+
+
 def load_price_history(
     engine: Engine,
     symbol: Optional[str] = None,
     min_date: Optional[str] = None,
+    max_date: Optional[str] = None,
 ) -> pd.DataFrame:
     """
     Load historical daily stock data from the Postgres `stocks` table.
@@ -153,6 +163,9 @@ def load_price_history(
     if min_date:
         conditions.append("timestamp >= :min_date")
         params["min_date"] = min_date
+    if max_date:
+        conditions.append("timestamp <= :max_date")
+        params["max_date"] = max_date
 
     where_clause = ""
     if conditions:
@@ -189,18 +202,41 @@ def create_target_and_features(
     gains at least `target_threshold` in `horizon_days` business days.
     """
     df = df.sort_values(["ticker", "timestamp"]).copy()
-
-    # Future close price after `horizon_days` for each ticker
-    df["future_close"] = (
-        df.groupby("ticker")["close"].shift(-horizon_days)
-    )
-
-    # Target: 1 if price increases by at least threshold within horizon
+    df["future_close"] = df.groupby("ticker")["close"].shift(-horizon_days)
     df["target"] = (
         (df["future_close"] - df["close"]) / df["close"]
     ) >= target_threshold
+    df = _add_feature_columns(df)
+    df_supervised = df.dropna(subset=["future_close"]).copy()
 
-    # Basic price dynamics
+    X = df_supervised[FEATURE_COLS].fillna(0.0)
+    # Replace inf/-inf (e.g. from pct_change when denominator is 0) so sklearn accepts input
+    X = X.replace([np.inf, -np.inf], np.nan).fillna(0.0)
+    # Clip extreme values to avoid float32 overflow in tree builders
+    X = X.clip(lower=-1e10, upper=1e10)
+    y = df_supervised["target"].astype(int)
+
+    meta = df_supervised[["ticker", "timestamp", "future_close"]].copy()
+    return X, y, meta
+
+
+FEATURE_COLS = [
+    "open",
+    "high",
+    "low",
+    "close",
+    "volume",
+    "return_1d",
+    "volatility_5d",
+    "volume_change_1d",
+    "ma_5",
+    "ma_10",
+]
+
+
+def _add_feature_columns(df: pd.DataFrame) -> pd.DataFrame:
+    """Add feature columns (no target/future_close). Used for prediction on latest date."""
+    df = df.sort_values(["ticker", "timestamp"]).copy()
     df["return_1d"] = df.groupby("ticker")["close"].pct_change()
     df["volatility_5d"] = (
         df.groupby("ticker")["return_1d"]
@@ -209,8 +245,6 @@ def create_target_and_features(
         .reset_index(level=0, drop=True)
     )
     df["volume_change_1d"] = df.groupby("ticker")["volume"].pct_change()
-
-    # Rolling averages
     df["ma_5"] = (
         df.groupby("ticker")["close"]
         .rolling(window=5, min_periods=3)
@@ -223,32 +257,20 @@ def create_target_and_features(
         .mean()
         .reset_index(level=0, drop=True)
     )
+    return df
 
-    # Drop rows where we cannot compute the target (end of series)
-    df_supervised = df.dropna(subset=["future_close"]).copy()
 
-    feature_cols = [
-        "open",
-        "high",
-        "low",
-        "close",
-        "volume",
-        "return_1d",
-        "volatility_5d",
-        "volume_change_1d",
-        "ma_5",
-        "ma_10",
-    ]
-
-    X = df_supervised[feature_cols].fillna(0.0)
-    # Replace inf/-inf (e.g. from pct_change when denominator is 0) so sklearn accepts input
+def create_features_only(df: pd.DataFrame) -> Tuple[pd.DataFrame, pd.DataFrame]:
+    """
+    Compute the same features as training but without target/future_close.
+    Returns (X, meta) for all rows so we can predict on the last business day.
+    """
+    df = _add_feature_columns(df)
+    X = df[FEATURE_COLS].fillna(0.0)
     X = X.replace([np.inf, -np.inf], np.nan).fillna(0.0)
-    # Clip extreme values to avoid float32 overflow in tree builders
     X = X.clip(lower=-1e10, upper=1e10)
-    y = df_supervised["target"].astype(int)
-
-    meta = df_supervised[["ticker", "timestamp", "future_close"]].copy()
-    return X, y, meta
+    meta = df[["ticker", "timestamp"]].copy()
+    return X, meta
 
 
 @dataclass
@@ -303,6 +325,32 @@ def train_trading_model(
     )
 
     return trading_model, metrics
+
+
+def save_trading_model(model: "TradingModel", path: str, trained_date: str) -> None:
+    """
+    Persist a TradingModel and its training date to disk with joblib.
+    trained_date: YYYY-MM-DD string (latest date of data used for training).
+    """
+    Path(path).parent.mkdir(parents=True, exist_ok=True)
+    payload = {"model": model, "trained_date": trained_date}
+    joblib.dump(payload, path)
+
+
+def load_trading_model(path: str) -> Optional[Tuple["TradingModel", Optional[str]]]:
+    """
+    Load a TradingModel and its training date from disk.
+    Returns (model, trained_date_str) or (model, None) for legacy format, or None if missing.
+    """
+    if not os.path.isfile(path):
+        return None
+    obj = joblib.load(path)
+    if isinstance(obj, dict) and "model" in obj and "trained_date" in obj:
+        return (obj["model"], obj["trained_date"])
+    # Legacy: single model object without date
+    if hasattr(obj, "predict_proba") and hasattr(obj, "feature_cols"):
+        return (obj, None)
+    return None
 
 
 @dataclass
@@ -380,6 +428,79 @@ class TradingAgent:
             decision_threshold=self.decision_threshold,
             rationale=rationale,
         )
+
+
+def _last_business_day_on_or_before(date_ts: pd.Timestamp) -> pd.Timestamp:
+    """Return the last business day on or before the given date (normalized)."""
+    end = pd.Timestamp(date_ts.normalize().date())
+    bd = pd.bdate_range(end=end, periods=1)
+    if len(bd) > 0:
+        return bd[0]
+    # Fallback: step back by calendar days until we hit a weekday (Mon=0 .. Fri=4)
+    for d in range(8):
+        candidate = end - pd.Timedelta(days=d)
+        if candidate.weekday() < 5:
+            return candidate
+    return end
+
+
+def get_top_predictions_as_of(
+    engine: Engine,
+    model: TradingModel,
+    as_of_date: str,
+    n: int = 20,
+    decision_threshold: float = 0.6,
+    min_date: str = "2023-01-01",
+) -> list[dict]:
+    """
+    (1) Last business day on or before the selected date is computed.
+    (2) Price dataframe is cut at that date (max_date = last business day).
+    (3) For each stock, take its latest row in that dataframe; run predictions.
+    (4) Keep only stocks whose max(date) is within 7 days of the selected date; return top N.
+    """
+    as_of_ts = pd.to_datetime(as_of_date).normalize()
+    last_bd = _last_business_day_on_or_before(as_of_ts)
+    last_bd_str = last_bd.strftime("%Y-%m-%d")
+
+    # (2) Cut dataframe at last business day
+    prices = load_price_history(engine, min_date=min_date, max_date=last_bd_str)
+    if prices.empty:
+        return []
+
+    X, meta = create_features_only(prices)
+    if X.empty or meta.empty:
+        return []
+
+    # (3) Per ticker, take the row with max(timestamp) — each stock's latest row in the cut-off df
+    latest_idx = meta.groupby("ticker")["timestamp"].idxmax()
+    latest_meta = meta.loc[latest_idx].copy()
+    X_latest = X.loc[latest_meta.index]
+
+    # (4) Keep only stocks where max(date) is within 7 days of the selected date
+    # i.e. ticker's latest date >= selected_date - 7 days (compare as dates only)
+    cutoff_date = (as_of_ts - pd.Timedelta(days=7)).date()
+    latest_meta["_dateval"] = pd.to_datetime(latest_meta["timestamp"]).dt.date
+    within_window = latest_meta["_dateval"] >= cutoff_date
+    latest_meta = latest_meta.loc[within_window].drop(columns=["_dateval"], errors="ignore")
+    X_latest = X_latest.loc[latest_meta.index]
+    if latest_meta.empty:
+        return []
+
+    proba = model.predict_proba(X_latest)
+    latest_meta = latest_meta.copy()
+    latest_meta["probability"] = proba
+    latest_meta["should_trade"] = proba >= decision_threshold
+    latest_meta = latest_meta.sort_values("probability", ascending=False).head(n)
+
+    return [
+        {
+            "symbol": row["ticker"],
+            "as_of_date": row["timestamp"].strftime("%Y-%m-%d"),
+            "probability": round(float(row["probability"]), 4),
+            "should_trade": bool(row["should_trade"]),
+        }
+        for _, row in latest_meta.iterrows()
+    ]
 
 
 def main():
